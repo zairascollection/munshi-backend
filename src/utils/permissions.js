@@ -12,13 +12,16 @@
 //
 // "audit_log" is the owner's supervision record, so the people being
 // supervised do not get to read it.
-const OWNER_ONLY_RESOURCES = new Set(["users", "audit_log"]);
-// Visible to manager and owner, hidden from staff. Accounts moved here:
-// the manager runs the shop day to day, and every change they make to a
-// cash or bank account is written to the history with their name on it.
+// "accounts" stays owner-only on purpose: the owner's own spec for this
+// app is "manager sees cost/profit/finance but cannot manage team or
+// accounts" — a manager can see balances through Finance, but creating,
+// editing or deleting an account (cash/bank/JazzCash/EasyPaisa) is kept to
+// the owner, same as Team.
+const OWNER_ONLY_RESOURCES = new Set(["users", "audit_log", "accounts"]);
+// Visible to manager and owner, hidden from staff.
 const MANAGER_RESOURCES = new Set([
   "finance", "expenses", "affiliates", "ad_spend", "settings", "analytics",
-  "suppliers", "purchases", "accounts", "consignments", "customers",
+  "suppliers", "purchases", "consignments", "customers",
 ]);
 
 function isOwner(user) {
@@ -35,12 +38,11 @@ function canAccessResource(user, resource) {
   return true;
 }
 
-// Managers can delete as well as edit. The safeguard is not a locked
-// button — it is that every delete is written to the change history with
-// the deleter's name and a summary of what the record held, so the owner
-// can see exactly what happened and put it back.
+// Delete stays owner-only. A manager can see and edit everything (cost,
+// profit, finance) but cannot remove a record permanently — that is the
+// one line the owner drew between "runs the shop" and "owns the shop".
 function canDelete(user) {
-  return isManagerOrAbove(user);
+  return isOwner(user);
 }
 
 // Strips cost/salary from records before sending them to staff. Managers

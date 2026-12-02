@@ -8,7 +8,7 @@ const router = express.Router();
 
 function signToken(user) {
   return jwt.sign(
-    { id: user.id, email: user.email, name: user.name, role: user.role },
+    { id: user.id, email: user.email, name: user.name, role: user.role, sellerType: user.seller_type || null },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
   );
@@ -29,7 +29,7 @@ router.post("/login", async (req, res) => {
   const token = signToken(user);
   res.json({
     token,
-    user: { id: user.id, name: user.name, email: user.email, role: user.role },
+    user: { id: user.id, name: user.name, email: user.email, role: user.role, sellerType: user.seller_type || null },
   });
 });
 
@@ -41,16 +41,17 @@ router.get("/me", requireAuth, (req, res) => {
 // POST /auth/users  (owner only) — create a staff, manager, or owner login
 router.post("/users", requireAuth, requireResourceAccess("users"), async (req, res) => {
   const { name, email, password, role } = req.body || {};
-  if (!name || !email || !password || !["owner", "staff", "manager"].includes(role)) {
-    return res.status(400).json({ error: "name, email, password, role(owner|manager|staff) required" });
+  const sellerType = role === "biller" ? (req.body.sellerType === "Affiliate" ? "Affiliate" : "Staff") : null;
+  if (!name || !email || !password || !["owner", "staff", "manager", "biller"].includes(role)) {
+    return res.status(400).json({ error: "name, email, password, role(owner|manager|staff|biller) required" });
   }
   const password_hash = await bcrypt.hash(password, 10);
   try {
     const { rows } = await pool.query(
-      `INSERT INTO users (name, email, password_hash, role)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, name, email, role`,
-      [name, email.toLowerCase(), password_hash, role]
+      `INSERT INTO users (name, email, password_hash, role, seller_type)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, name, email, role, seller_type`,
+      [name, email.toLowerCase(), password_hash, role, sellerType]
     );
     res.status(201).json(rows[0]);
   } catch (err) {
@@ -62,7 +63,7 @@ router.post("/users", requireAuth, requireResourceAccess("users"), async (req, r
 // GET /auth/users  (owner only) — list the team
 router.get("/users", requireAuth, requireResourceAccess("users"), async (req, res) => {
   const { rows } = await pool.query(
-    "SELECT id, name, email, role, created_at FROM users ORDER BY created_at ASC"
+    "SELECT id, name, email, role, seller_type, created_at FROM users ORDER BY created_at ASC"
   );
   res.json(rows);
 });

@@ -13,6 +13,7 @@ const NUMERIC_KEYS = [
   "cash_handling_pct",
   "tax_pct",
   "packaging_cost",
+  "monthly_target",
 ];
 
 // Everyone logged in can READ settings — POS/Orders need the default

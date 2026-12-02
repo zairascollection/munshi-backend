@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'manager')),
+  role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'manager', 'biller')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -152,7 +152,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS city TEXT;
 -- before this role existed. Constraint name matches Postgres's default
 -- auto-generated name for an inline CHECK on this column.
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner', 'staff', 'manager'));
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner', 'staff', 'manager', 'biller'));
 
 -- ---------- Audit log ----------
 -- Field-level change history, mainly so the owner can see who edited
@@ -446,3 +446,26 @@ CREATE TABLE IF NOT EXISTS supplier_return_items (
   unit_cost NUMERIC NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_supplier_return_items_parent ON supplier_return_items (return_id);
+
+
+-- =====================================================================
+-- v5 — Bill portal, change reasons, attendance, tracking
+-- =====================================================================
+-- 'biller' = bill-only login for staff or affiliate members. It can see
+-- the stock list (no cost) and write bills, nothing else.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS seller_type TEXT;   -- Staff / Affiliate (billers only)
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_email TEXT;
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS reason TEXT;     -- "kyun badla"
+
+CREATE TABLE IF NOT EXISTS attendance (
+  employee_id UUID NOT NULL,
+  day DATE NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('P', 'A', 'L', 'H')),  -- Present / Absent / Leave / Half day
+  advance NUMERIC NOT NULL DEFAULT 0,
+  note TEXT,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (employee_id, day)
+);
+
+INSERT INTO settings (key, value) VALUES ('monthly_target', '0') ON CONFLICT (key) DO NOTHING;

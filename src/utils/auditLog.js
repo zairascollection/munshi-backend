@@ -1,4 +1,21 @@
 const pool = require("../db/pool");
+const { AsyncLocalStorage } = require("async_hooks");
+
+// "Kyun badla?" — the reason the person typed when they edited or deleted
+// something travels in the x-change-reason header. Keeping it in
+// AsyncLocalStorage means every audit write in the request picks it up
+// without each route having to pass it along.
+const reasonStore = new AsyncLocalStorage();
+function reasonMiddleware(req, res, next) {
+  let reason = null;
+  const raw = req.headers["x-change-reason"];
+  if (raw) {
+    try { reason = decodeURIComponent(String(raw)).trim().slice(0, 300) || null; } catch { reason = null; }
+  }
+  reasonStore.run({ reason }, next);
+}
+const currentReason = () => (reasonStore.getStore() || {}).reason || null;
+
 
 // Compares `before` and `after` on the given columns and inserts one
 // audit_log row per changed field. Values are stringified so the table can
@@ -79,13 +96,13 @@ async function writeChanges({ resource, recordId, recordLabel, before, after, us
   const values = [];
   const rows = [];
   changes.forEach((c, i) => {
-    const base = i * 7;
-    rows.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7})`);
-    values.push(resource, recordId, recordLabel || "", c.field, c.oldVal, c.newVal, `${user.name} (${user.email})`);
+    const base = i * 8;
+    rows.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8})`);
+    values.push(resource, recordId, recordLabel || "", c.field, c.oldVal, c.newVal, `${user.name} (${user.email})`, currentReason());
   });
 
   await pool.query(
-    `INSERT INTO audit_log (resource, record_id, record_label, field, old_value, new_value, changed_by)
+    `INSERT INTO audit_log (resource, record_id, record_label, field, old_value, new_value, changed_by, reason)
      VALUES ${rows.join(", ")}`,
     values
   );
@@ -118,8 +135,8 @@ function summarise(row) {
 async function logLifecycle({ resource, recordId, recordLabel, row, user, action }) {
   try {
     await pool.query(
-      `INSERT INTO audit_log (resource, record_id, record_label, field, old_value, new_value, changed_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      `INSERT INTO audit_log (resource, record_id, record_label, field, old_value, new_value, changed_by, reason)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         resource,
         recordId,
@@ -128,6 +145,7 @@ async function logLifecycle({ resource, recordId, recordLabel, row, user, action
         action === "Deleted" ? summarise(row) : "",
         action === "Added" ? summarise(row) : "",
         `${user.name} (${user.email})`,
+        currentReason(),
       ]
     );
   } catch (err) {
@@ -138,4 +156,4 @@ async function logLifecycle({ resource, recordId, recordLabel, row, user, action
 const logCreate = (args) => logLifecycle({ ...args, action: "Added" });
 const logDelete = (args) => logLifecycle({ ...args, action: "Deleted" });
 
-module.exports = { logChanges, logCreate, logDelete };
+module.exports = { logChanges, logCreate, logDelete, reasonMiddleware };

@@ -72,7 +72,7 @@ app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", origin);
   }
   res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS");
-  res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, x-wc-webhook-signature, x-wc-webhook-topic, x-wc-webhook-delivery-id");
+  res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, x-change-reason, x-wc-webhook-signature, x-wc-webhook-topic, x-wc-webhook-delivery-id");
   if (req.method === "OPTIONS") {
     return res.sendStatus(204);
   }
@@ -87,6 +87,9 @@ app.use("/webhooks", express.raw({ type: "application/json" }), webhookRoutes);
 // Everything else gets normal JSON body parsing. Limit raised from the
 // 100kb default since inventory photos are sent as base64 in the JSON body.
 app.use(express.json({ limit: "60mb" }));
+
+// "Kyun badla?" reason header -> picked up by every audit-log write.
+app.use(require("./utils/auditLog").reasonMiddleware);
 
 // Bumped by hand with each shipped change. Open this in a browser to see
 // at a glance whether a deploy actually took — guessing at that has cost
@@ -122,6 +125,23 @@ app.get("/health/db", async (req, res) => {
 app.use("/auth", authRoutes);
 // Image route first: it is public and must not hit the auth middleware.
 app.use("/inventory", imageRouter);
+
+// Public order-tracking lookup for customers (needs order no + phone).
+app.use("/track", require("./routes/track"));
+
+// Bill-only logins (staff / affiliate members) may ONLY use /bill. This
+// guard sits in front of every other route, so even if a new screen is
+// added later a biller's token still cannot reach it.
+app.use((req, res, next) => {
+  const header = req.headers.authorization || "";
+  if (!header.startsWith("Bearer ")) return next(); // routes do their own 401
+  let payload = null;
+  try { payload = require("jsonwebtoken").verify(header.slice(7), process.env.JWT_SECRET); } catch { return next(); }
+  if (payload && payload.role === "biller" && !req.path.startsWith("/bill")) {
+    return res.status(403).json({ error: "Is login se sirf bill ban sakta hai" });
+  }
+  next();
+});
 app.use("/inventory", inventoryRouter);
 app.use("/orders", ordersRoutes);
 app.use("/employees", employeesRouter);
@@ -148,6 +168,8 @@ app.use("/suppliers", suppliersRouter);
 // deploy should fail.
 // ---------------------------------------------------------------
 const FEATURES = [
+  ["/bill", "./routes/bill"],
+  ["/attendance", "./routes/attendance"],
   ["/audit-log", "./routes/auditLog"],
   ["/settings", "./routes/settings"],
   ["/analytics", "./routes/analytics"],

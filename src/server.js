@@ -128,6 +128,7 @@ app.use("/inventory", imageRouter);
 
 // Public order-tracking lookup for customers (needs order no + phone).
 app.use("/track", require("./routes/track"));
+app.use("/errors", require("./routes/errors"));
 
 // Bill-only logins (staff / affiliate members) may ONLY use /bill. This
 // guard sits in front of every other route, so even if a new screen is
@@ -137,7 +138,7 @@ app.use((req, res, next) => {
   if (!header.startsWith("Bearer ")) return next(); // routes do their own 401
   let payload = null;
   try { payload = require("jsonwebtoken").verify(header.slice(7), process.env.JWT_SECRET); } catch { return next(); }
-  if (payload && payload.role === "biller" && !req.path.startsWith("/bill")) {
+  if (payload && payload.role === "biller" && !(req.path.startsWith("/bill") || req.path.startsWith("/errors"))) {
     return res.status(403).json({ error: "Is login se sirf bill ban sakta hai" });
   }
   next();
@@ -365,6 +366,8 @@ const PORT = process.env.PORT || 4000;
   const server = app.listen(PORT, () => {
     console.log(`Munshi backend listening on port ${PORT}`);
   });
+
+  try { require("./services/backupMail").startScheduler(); } catch (err) { console.error("backup scheduler not started:", err.message); }
 
   // A request that hangs longer than this is never coming back; freeing
   // the socket stops slow requests piling up until the container dies.

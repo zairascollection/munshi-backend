@@ -14,17 +14,47 @@ function signToken(user) {
   );
 }
 
+// Brute-force guard: 5 wrong passwords for one email (or from one IP) and
+// that login is locked for 15 minutes. Kept in memory — a restart clears
+// it, which is fine for a lock this short.
+const LOCK_AFTER = 5;
+const LOCK_MS = 15 * 60 * 1000;
+const fails = new Map(); // key -> { count, first, lockedUntil }
+function lockState(key, now = Date.now()) {
+  const f = fails.get(key);
+  if (!f) return { locked: false };
+  if (f.lockedUntil && f.lockedUntil > now) return { locked: true, minutes: Math.ceil((f.lockedUntil - now) / 60000) };
+  if (f.lockedUntil && f.lockedUntil <= now) fails.delete(key);
+  return { locked: false };
+}
+function recordFail(key, now = Date.now()) {
+  const f = fails.get(key) || { count: 0, first: now, lockedUntil: 0 };
+  if (now - f.first > LOCK_MS) { f.count = 0; f.first = now; }
+  f.count += 1;
+  if (f.count >= LOCK_AFTER) f.lockedUntil = now + LOCK_MS;
+  fails.set(key, f);
+}
+const clearFails = (key) => fails.delete(key);
+
 // POST /auth/login  { email, password }
 router.post("/login", async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: "email and password required" });
 
+  const keys = [`e:${String(email).toLowerCase()}`, `i:${req.ip}`];
+  for (const k of keys) {
+    const st = lockState(k);
+    if (st.locked) return res.status(429).json({ error: `Bohat zyada ghalat koshishein — ${st.minutes} minute baad dobara try karein` });
+  }
+
   const { rows } = await pool.query("SELECT * FROM users WHERE email = $1", [email.toLowerCase()]);
   const user = rows[0];
-  if (!user) return res.status(401).json({ error: "Invalid email or password" });
-
-  const ok = await bcrypt.compare(password, user.password_hash);
-  if (!ok) return res.status(401).json({ error: "Invalid email or password" });
+  const ok = user ? await bcrypt.compare(password, user.password_hash) : false;
+  if (!ok) {
+    keys.forEach((k) => recordFail(k));
+    return res.status(401).json({ error: "Invalid email or password" });
+  }
+  keys.forEach(clearFails);
 
   const token = signToken(user);
   res.json({
@@ -125,3 +155,4 @@ router.post("/change-password", requireAuth, async (req, res) => {
 });
 
 module.exports = router;
+module.exports._lock = { lockState, recordFail, clearFails, LOCK_AFTER };

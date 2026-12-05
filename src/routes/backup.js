@@ -99,6 +99,23 @@ router.get("/export", requireAuth, requireResourceAccess("audit_log"), async (re
   }
 });
 
+// POST /backup/email  { full: true|false } - send a backup to the owner's
+// e-mail right now. Owner only.
+router.post("/email", requireAuth, requireResourceAccess("audit_log"), async (req, res) => {
+  const { sendBackupEmail } = require("../services/backupMail");
+  const result = await sendBackupEmail({ full: Boolean(req.body && req.body.full), trigger: "manual" });
+  res.status(result.ok ? 200 : 500).json(result);
+});
+
+// GET /backup/email-status - is e-mail backup set up, and did the last one work?
+router.get("/email-status", requireAuth, requireResourceAccess("audit_log"), async (req, res) => {
+  try {
+    res.json(await require("../services/backupMail").status());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // GET /backup/status — row counts and rough size, so the owner can see at
 // a glance that a backup would actually contain something.
 router.get("/status", requireAuth, requireResourceAccess("audit_log"), async (req, res) => {

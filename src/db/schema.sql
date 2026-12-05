@@ -469,3 +469,30 @@ CREATE TABLE IF NOT EXISTS attendance (
 );
 
 INSERT INTO settings (key, value) VALUES ('monthly_target', '0') ON CONFLICT (key) DO NOTHING;
+
+-- App errors reported by the browser, so a crash is seen by the owner
+-- without the user having to describe it.
+CREATE TABLE IF NOT EXISTS client_errors (
+  id BIGSERIAL PRIMARY KEY,
+  message TEXT NOT NULL,
+  stack TEXT,
+  page TEXT,
+  user_label TEXT,
+  user_agent TEXT,
+  build TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS client_errors_created_idx ON client_errors (created_at DESC);
+
+-- Log of e-mailed backups (scheduled and manual) so a silent failure shows up.
+CREATE TABLE IF NOT EXISTS backup_runs (
+  id BIGSERIAL PRIMARY KEY,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  ok BOOLEAN NOT NULL,
+  bytes BIGINT,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS backup_runs_day_idx ON backup_runs (day, created_at DESC);

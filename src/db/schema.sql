@@ -496,3 +496,7 @@ CREATE TABLE IF NOT EXISTS backup_runs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS backup_runs_day_idx ON backup_runs (day, created_at DESC);
+
+-- Loyalty: points are earned from purchases (1 per Rs 100, computed from
+-- orders); this only records how many the customer has already spent.
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS points_redeemed NUMERIC NOT NULL DEFAULT 0;

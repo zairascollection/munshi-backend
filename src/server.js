@@ -178,6 +178,7 @@ const FEATURES = [
   ["/customers", "./routes/customers"],
   ["/consignments", "./routes/consignments"],
   ["/backup", "./routes/backup"],
+  ["/summary", "./routes/summary"],
   ["/whatsapp", "./routes/whatsapp"],
   ["/supplier-returns", "./routes/supplierReturns"],
   // Personal AI agent. Off unless AGENT_API_KEY is set; read-only unless
@@ -367,6 +368,7 @@ const PORT = process.env.PORT || 4000;
     console.log(`Munshi backend listening on port ${PORT}`);
   });
 
+  try { require("./services/dailySummary").startScheduler(); } catch (err) { console.error("summary scheduler not started:", err.message); }
   try { require("./services/backupMail").startScheduler(); } catch (err) { console.error("backup scheduler not started:", err.message); }
 
   // A request that hangs longer than this is never coming back; freeing

@@ -37,7 +37,7 @@ router.get("/", async (req, res) => {
           GROUP BY ${KEY}
        )
        SELECT agg.*,
-              c.id AS customer_id, c.notes, c.cod_blocked
+              c.id AS customer_id, c.notes, c.cod_blocked, COALESCE(c.points_redeemed, 0) AS points_redeemed
          FROM agg
          LEFT JOIN customers c ON RIGHT(regexp_replace(c.phone, '[^0-9]', '', 'g'), 10) = agg.phone_key
         ORDER BY agg.lifetime_value DESC`
@@ -50,6 +50,9 @@ router.get("/", async (req, res) => {
         ...r,
         lifetime_value: Number(r.lifetime_value),
         outstanding: Number(r.outstanding),
+        points_redeemed: Number(r.points_redeemed) || 0,
+        // 1 point per Rs 100 of non-returned purchases.
+        points_earned: Math.floor(Number(r.lifetime_value) / 100),
         return_cost: Number(r.return_cost),
         returnRate,
         risky,
@@ -127,6 +130,41 @@ router.put("/:phone", async (req, res) => {
     columns: ["name", "city", "notes", "cod_blocked"],
   });
   res.json(rows[0]);
+});
+
+// POST /customers/:phone/redeem  { points, note } — spend loyalty points
+// (1 point = Rs 1 off). Manager or owner; checked against what is available.
+router.post("/:phone/redeem", async (req, res) => {
+  try {
+    if (!isManagerOrAbove(req.user)) return res.status(403).json({ error: "Sirf manager ya owner points kharch kar sakte hain" });
+    const phone = String(req.params.phone);
+    const points = Math.floor(Number((req.body || {}).points));
+    if (!Number.isFinite(points) || points <= 0) return res.status(400).json({ error: "Points sahi likhein" });
+    const key = phone.replace(/[^0-9]/g, "").slice(-10);
+    const { rows: agg } = await pool.query(
+      `SELECT MAX(customer) AS name,
+              COALESCE(SUM(CASE WHEN status <> 'Returned' THEN sell ELSE 0 END), 0) AS lv
+         FROM orders WHERE ${KEY} = $1`, [key]);
+    const earned = Math.floor(Number(agg[0].lv) / 100);
+    const { rows: cur } = await pool.query(
+      "SELECT id, COALESCE(points_redeemed,0) AS used FROM customers WHERE RIGHT(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = $1", [key]);
+    const used = cur[0] ? Number(cur[0].used) : 0;
+    const available = earned - used;
+    if (points > available) return res.status(400).json({ error: `Sirf ${available} points available hain` });
+    const { rows } = await pool.query(
+      `INSERT INTO customers (phone, name, points_redeemed) VALUES ($1, $2, $3)
+       ON CONFLICT (phone) DO UPDATE SET points_redeemed = COALESCE(customers.points_redeemed,0) + $3, updated_at = now()
+       RETURNING *`, [phone, agg[0].name || null, points]);
+    await logChanges({
+      resource: "customers", recordId: rows[0].id, recordLabel: `${agg[0].name || ""} (${phone})`,
+      before: { points_redeemed: used }, after: { points_redeemed: used + points }, user: req.user,
+      columns: ["points_redeemed"],
+    });
+    res.json({ ok: true, redeemed: points, available: available - points });
+  } catch (err) {
+    console.error("Redeem failed:", err);
+    res.status(500).json({ error: "Points kharch nahi ho sakay", detail: err.message });
+  }
 });
 
 module.exports = router;

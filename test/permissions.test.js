@@ -10,15 +10,17 @@ const manager = { role: "manager" };
 const staff = { role: "staff" };
 const biller = { role: "biller" };
 
-test("only the owner can delete", () => {
+test("owner and manager can delete; staff and billers cannot", () => {
   assert.equal(p.canDelete(owner), true);
-  assert.equal(p.canDelete(manager), false);
+  assert.equal(p.canDelete(manager), true);
   assert.equal(p.canDelete(staff), false);
   assert.equal(p.canDelete(biller), false);
 });
 
-test("accounts and team are owner-only; manager sees finance", () => {
-  assert.equal(p.canAccessResource(manager, "accounts"), false);
+test("team and history are owner-only; manager sees finance and accounts", () => {
+  assert.equal(p.canAccessResource(manager, "accounts"), true);
+  assert.equal(p.canAccessResource(staff, "accounts"), false);
+  assert.equal(p.canAccessResource(manager, "audit_log"), false);
   assert.equal(p.canAccessResource(manager, "users"), false);
   assert.equal(p.canAccessResource(owner, "accounts"), true);
   assert.equal(p.canAccessResource(manager, "finance"), true);

@@ -138,7 +138,7 @@ app.use((req, res, next) => {
   if (!header.startsWith("Bearer ")) return next(); // routes do their own 401
   let payload = null;
   try { payload = require("jsonwebtoken").verify(header.slice(7), process.env.JWT_SECRET); } catch { return next(); }
-  if (payload && payload.role === "biller" && !(req.path.startsWith("/bill") || req.path.startsWith("/errors"))) {
+  if (payload && payload.role === "biller" && !(req.path.startsWith("/bill") || req.path.startsWith("/errors") || req.path.startsWith("/daily-reports"))) {
     return res.status(403).json({ error: "Is login se sirf bill ban sakta hai" });
   }
   next();
@@ -179,6 +179,8 @@ const FEATURES = [
   ["/consignments", "./routes/consignments"],
   ["/backup", "./routes/backup"],
   ["/summary", "./routes/summary"],
+  ["/daily-reports", "./routes/dailyReports"],
+  ["/wa-templates", "./routes/waTemplates"],
   ["/whatsapp", "./routes/whatsapp"],
   ["/supplier-returns", "./routes/supplierReturns"],
   // Personal AI agent. Off unless AGENT_API_KEY is set; read-only unless
@@ -192,6 +194,11 @@ try {
   app.use("/purchases", require("./routes/purchases").billRouter);
 } catch (err) {
   console.error(`[startup] purchase bill images unavailable: ${err.message}`);
+}
+try {
+  app.use("/supplier-returns", require("./routes/supplierReturns").billRouter);
+} catch (err) {
+  console.error(`[startup] supplier return bill images unavailable: ${err.message}`);
 }
 
 const mounted = [];

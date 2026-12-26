@@ -28,6 +28,13 @@ async function buildSummary(day = karachiNow().day) {
     `SELECT product, SUM(qty)::int AS units FROM orders
       WHERE date = $1 AND status <> 'Returned' AND COALESCE(product,'') <> ''
       GROUP BY product ORDER BY units DESC LIMIT 3`, [day]);
+  // Who did what today, and who has not filed their daily report.
+  const { rows: team } = await pool.query(
+    `SELECT u.name, u.role,
+            (SELECT COUNT(*) FROM orders o WHERE o.billed_by = u.name AND o.date = $1 AND o.status <> 'Returned')::int AS bills,
+            (SELECT COALESCE(SUM(o.sell),0) FROM orders o WHERE o.billed_by = u.name AND o.date = $1 AND o.status <> 'Returned') AS sales,
+            EXISTS (SELECT 1 FROM daily_reports d WHERE d.user_id = u.id AND d.day = $1) AS reported
+       FROM users u WHERE u.role <> 'owner' ORDER BY u.name`, [day]).catch(() => ({ rows: [] }));
   const sales = n(o[0].sales), cost = n(o[0].cost);
   return {
     day, orders: o[0].orders, sales, profit: sales - cost,
@@ -35,6 +42,7 @@ async function buildSummary(day = karachiNow().day) {
     udhaar: n(ud[0].due), udhaarBills: ud[0].bills,
     lowStock: low.map((r) => ({ name: r.name, quantity: n(r.quantity), reorder: n(r.reorder) })),
     top: top.map((r) => ({ product: r.product, units: r.units })),
+    team: team.map((t) => ({ name: t.name, role: t.role, bills: t.bills, sales: n(t.sales), reported: t.reported })),
   };
 }
 
@@ -50,6 +58,7 @@ function summaryText(s) {
     `Udhaar baqi: ${rs(s.udhaar)} (${s.udhaarBills} bill)`,
   ];
   if (s.top.length) lines.push("", "Aaj sab se zyada bika:", ...s.top.map((t) => `- ${t.product} (${t.units})`));
+  if (s.team.length) lines.push("", "Team aaj:", ...s.team.map((t) => `- ${t.name} (${t.role}): ${t.bills} bill, ${rs(t.sales)} · daily report ${t.reported ? "likhi" : "NAHI likhi"}`));
   if (s.lowStock.length) lines.push("", "Stock kam hai:", ...s.lowStock.map((i) => `- ${i.name}: ${i.quantity} bacha (reorder ${i.reorder})`));
   return lines.join("\n");
 }

@@ -28,7 +28,7 @@ function requireResourceAccess(resource) {
 // Blocks staff from DELETE endpoints anywhere in the app
 function requireDeletePermission(req, res, next) {
   if (!canDelete(req.user)) {
-    return res.status(403).json({ error: "Only the owner can delete records" });
+    return res.status(403).json({ error: "Sirf owner ya manager delete kar sakta hai" });
   }
   next();
 }

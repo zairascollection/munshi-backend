@@ -500,3 +500,28 @@ CREATE INDEX IF NOT EXISTS backup_runs_day_idx ON backup_runs (day, created_at D
 -- Loyalty: points are earned from purchases (1 per Rs 100, computed from
 -- orders); this only records how many the customer has already spent.
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS points_redeemed NUMERIC NOT NULL DEFAULT 0;
+
+-- =====================================================================
+-- v7 — Bills for returns, quantity check, daily reports, WhatsApp texts
+-- =====================================================================
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS bill_qty NUMERIC;
+ALTER TABLE supplier_returns ADD COLUMN IF NOT EXISTS bill_image TEXT;
+ALTER TABLE supplier_returns ADD COLUMN IF NOT EXISTS bill_amount NUMERIC;
+ALTER TABLE supplier_returns ADD COLUMN IF NOT EXISTS bill_qty NUMERIC;
+-- Did saving this line actually take stock off the shelf? NULL = a return
+-- made before this was tracked (unknown).
+ALTER TABLE supplier_return_items ADD COLUMN IF NOT EXISTS stock_applied BOOLEAN;
+
+CREATE TABLE IF NOT EXISTS daily_reports (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL,
+  user_name TEXT NOT NULL,
+  role TEXT,
+  day DATE NOT NULL,
+  done TEXT,
+  plan TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_reports_day ON daily_reports (day DESC);

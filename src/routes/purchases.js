@@ -45,12 +45,13 @@ router.get("/", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT po.id, po.po_no, po.supplier_id, po.date, po.notes, po.total,
             po.amount_paid, po.status, po.created_by, po.created_at, po.updated_at,
-            po.bill_amount, (po.bill_image IS NOT NULL) AS has_bill,
+            po.bill_amount, po.bill_qty, (po.bill_image IS NOT NULL) AS has_bill,
             s.name AS supplier_name,
-            COALESCE(i.item_count, 0)::int AS item_count
+            COALESCE(i.item_count, 0)::int AS item_count,
+            COALESCE(i.total_qty, 0) AS total_qty
        FROM purchase_orders po
        LEFT JOIN suppliers s ON s.id = po.supplier_id
-       LEFT JOIN (SELECT po_id, COUNT(*) AS item_count FROM purchase_order_items GROUP BY po_id) i
+       LEFT JOIN (SELECT po_id, COUNT(*) AS item_count, SUM(qty) AS total_qty FROM purchase_order_items GROUP BY po_id) i
               ON i.po_id = po.id
       ORDER BY po.date DESC, po.created_at DESC`
   );
@@ -61,7 +62,7 @@ router.get("/:id", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT po.id, po.po_no, po.supplier_id, po.date, po.notes, po.total,
             po.amount_paid, po.status, po.created_by, po.created_at, po.updated_at,
-            po.bill_amount, (po.bill_image IS NOT NULL) AS has_bill,
+            po.bill_amount, po.bill_qty, (po.bill_image IS NOT NULL) AS has_bill,
             s.name AS supplier_name
        FROM purchase_orders po
       LEFT JOIN suppliers s ON s.id = po.supplier_id WHERE po.id = $1`,
@@ -85,7 +86,7 @@ router.get("/:id", async (req, res) => {
 
 // POST /purchases  { po_no, supplier_id, date, notes, items: [...] }
 router.post("/", async (req, res) => {
-  const { po_no, supplier_id, date, notes, amount_paid = 0, items = [], bill_image, bill_amount } = req.body || {};
+  const { po_no, supplier_id, date, notes, amount_paid = 0, items = [], bill_image, bill_amount, bill_qty } = req.body || {};
   if (!po_no) return res.status(400).json({ error: "PO number required" });
 
   const total = items.reduce((t, it) => t + (Number(it.qty) || 0) * (Number(it.unit_cost) || 0), 0);
@@ -94,10 +95,11 @@ router.post("/", async (req, res) => {
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
-      `INSERT INTO purchase_orders (po_no, supplier_id, date, notes, total, amount_paid, created_by, bill_image, bill_amount)
-       VALUES ($1, $2, COALESCE($3, CURRENT_DATE), $4, $5, $6, $7, $8, $9) RETURNING *`,
+      `INSERT INTO purchase_orders (po_no, supplier_id, date, notes, total, amount_paid, created_by, bill_image, bill_amount, bill_qty)
+       VALUES ($1, $2, COALESCE($3, CURRENT_DATE), $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
       [po_no, supplier_id || null, date || null, notes || null, total, Number(amount_paid) || 0, req.user.name,
-       bill_image || null, bill_amount === undefined || bill_amount === "" ? null : Number(bill_amount) || 0]
+       bill_image || null, bill_amount === undefined || bill_amount === "" ? null : Number(bill_amount) || 0,
+       bill_qty === undefined || bill_qty === "" || bill_qty === null ? null : Number(bill_qty) || 0]
     );
     const po = rows[0];
     for (const it of items) {
@@ -242,7 +244,7 @@ router.delete("/:id", requireDeletePermission, async (req, res) => {
 // PUT /purchases/:id/bill — attach or replace the supplier's bill photo
 // and what the paper says the total is.
 router.put("/:id/bill", async (req, res) => {
-  const { bill_image, bill_amount } = req.body || {};
+  const { bill_image, bill_amount, bill_qty } = req.body || {};
   const { rows: before } = await pool.query("SELECT * FROM purchase_orders WHERE id = $1", [req.params.id]);
   if (!before[0]) return res.status(404).json({ error: "Not found" });
 
@@ -250,17 +252,19 @@ router.put("/:id/bill", async (req, res) => {
     `UPDATE purchase_orders
         SET bill_image = $1,
             bill_amount = $2,
+            bill_qty = $3,
             updated_at = now()
-      WHERE id = $3 RETURNING *`,
+      WHERE id = $4 RETURNING *`,
     [
       bill_image === undefined ? before[0].bill_image : (bill_image || null),
       bill_amount === undefined || bill_amount === "" ? before[0].bill_amount : Number(bill_amount) || 0,
+      bill_qty === undefined || bill_qty === "" ? before[0].bill_qty : Number(bill_qty) || 0,
       req.params.id,
     ]
   );
   await logChanges({
     resource: "purchases", recordId: req.params.id, recordLabel: before[0].po_no || "",
-    before: before[0], after: rows[0], user: req.user, columns: ["bill_image", "bill_amount"],
+    before: before[0], after: rows[0], user: req.user, columns: ["bill_image", "bill_amount", "bill_qty"],
   });
   res.json(stripBill({ ...rows[0], has_bill: rows[0].bill_image !== null }));
 });

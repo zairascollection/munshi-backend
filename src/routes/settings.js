@@ -14,6 +14,9 @@ const NUMERIC_KEYS = [
   "tax_pct",
   "packaging_cost",
   "monthly_target",
+  "reminder_after_days",
+  "dead_stock_days",
+  "late_payment_days",
 ];
 
 // Everyone logged in can READ settings — POS/Orders need the default

@@ -72,6 +72,65 @@ async function sendText(rawPhone, body, { orderId } = {}) {
   return { ok: true, id: data?.messages?.[0]?.id };
 }
 
+// Sends an approved Meta message template. Business-initiated messages
+// (payment reminders, receipts) to customers who have not written in the
+// last 24 hours are only allowed this way. `params` fill {{1}}, {{2}}...
+async function sendTemplate(rawPhone, templateName, params, { lang, orderId } = {}) {
+  if (!configured()) return { skipped: true, reason: "WhatsApp not configured" };
+  const phone = normalizePhone(rawPhone);
+  if (!phone) return { skipped: true, reason: "Invalid phone number" };
+  const res = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_ID}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messaging_product: "whatsapp", to: phone, type: "template",
+      template: {
+        name: templateName,
+        language: { code: lang || process.env.WHATSAPP_TEMPLATE_LANG || "en" },
+        components: [{ type: "body", parameters: (params || []).map((t) => ({ type: "text", text: String(t).replace(/[\n\t]+/g, " ").slice(0, 900) || "-" })) }],
+      },
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  await logMessage({ orderId, phone, direction: "out", body: `[template ${templateName}] ${(params || []).join(" | ")}`, status: res.ok ? "sent" : "failed" });
+  if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+  return { ok: true, id: data?.messages?.[0]?.id };
+}
+
+// Sends a file (PDF report) as a WhatsApp document. Two calls: upload the
+// file to Meta, then send a message that points to it. Outside the 24-hour
+// window after the person last wrote to this number, Meta only allows
+// approved templates, so a free-form document can fail — the caller falls
+// back to e-mail in that case.
+async function sendDocument(rawPhone, buffer, filename, caption) {
+  if (!configured()) return { skipped: true, reason: "WhatsApp not configured" };
+  const phone = normalizePhone(rawPhone);
+  if (!phone) return { skipped: true, reason: "Invalid phone number" };
+
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", "application/pdf");
+  form.append("file", new Blob([buffer], { type: "application/pdf" }), filename);
+  const up = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_ID}/media`, {
+    method: "POST", headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` }, body: form,
+  });
+  const upData = await up.json().catch(() => ({}));
+  if (!up.ok || !upData.id) throw new Error(upData?.error?.message || `Upload failed (HTTP ${up.status})`);
+
+  const res = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_ID}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messaging_product: "whatsapp", to: phone, type: "document",
+      document: { id: upData.id, filename, caption: caption || undefined },
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  await logMessage({ phone, direction: "out", body: `[PDF] ${filename}`, status: res.ok ? "sent" : "failed" });
+  if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+  return { ok: true, id: data?.messages?.[0]?.id };
+}
+
 // ---------------------------------------------------------------
 // Order confirmation — the single biggest lever on COD return rate.
 // Send before dispatch; only ship the ones that reply.
@@ -214,6 +273,7 @@ module.exports = {
   configured,
   normalizePhone,
   sendText,
+  sendDocument, sendTemplate,
   sendOrderConfirmation,
   handleIncomingReply,
   sendDailyDigest,

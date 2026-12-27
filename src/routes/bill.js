@@ -146,6 +146,7 @@ router.post("/", async (req, res) => {
       pushStockSafe(c.after);
     }
 
+    try { require("../services/customerNotify").onNewOrder(rows[0]); } catch (e) { console.error("notify:", e.message); }
     const order = scrubForRole(req.user, "orders", rows[0]);
     if (!isManagerOrAbove(req.user)) delete order.cost;
     res.status(201).json({ order, items, subtotal, discount, total });

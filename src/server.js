@@ -130,16 +130,40 @@ app.use("/inventory", imageRouter);
 app.use("/track", require("./routes/track"));
 app.use("/errors", require("./routes/errors"));
 
-// Bill-only logins (staff / affiliate members) may ONLY use /bill. This
-// guard sits in front of every other route, so even if a new screen is
-// added later a biller's token still cannot reach it.
-app.use((req, res, next) => {
+// Role guards, in front of every feature route, so a screen added later is
+// closed to these roles by default.
+//   biller — bill portal only (plus own daily report and the team board)
+//   worker — daily report and the team board only (no billing, no stock)
+//   staff  — can bill and look at everything they are allowed to see, but
+//            cannot add, edit or delete records: only owner and manager can.
+const pathIs = (req, ...prefixes) => prefixes.some((p) => req.path === p || req.path.startsWith(`${p}/`));
+app.use(async (req, res, next) => {
   const header = req.headers.authorization || "";
   if (!header.startsWith("Bearer ")) return next(); // routes do their own 401
   let payload = null;
   try { payload = require("jsonwebtoken").verify(header.slice(7), process.env.JWT_SECRET); } catch { return next(); }
-  if (payload && payload.role === "biller" && !(req.path.startsWith("/bill") || req.path.startsWith("/errors") || req.path.startsWith("/daily-reports"))) {
+  const role = payload && payload.role;
+
+  if (role === "biller" && !pathIs(req, "/bill", "/errors", "/daily-reports", "/board")) {
     return res.status(403).json({ error: "Is login se sirf bill ban sakta hai" });
+  }
+  if (role === "worker" && !pathIs(req, "/errors", "/daily-reports", "/board")) {
+    return res.status(403).json({ error: "Is login se sirf daily report aur team board khul sakta hai" });
+  }
+  if (role === "staff" && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+    if (pathIs(req, "/bill", "/errors", "/daily-reports", "/board")) return next();
+    // A new bill from the POS, and the stock it takes off the shelf.
+    if (req.method === "POST" && req.path === "/orders") return next();
+    if (req.method === "PUT" && /^\/inventory\/[^/]+$/.test(req.path)) {
+      const keys = Object.keys(req.body || {});
+      if (keys.length === 1 && keys[0] === "quantity") {
+        try {
+          const { rows } = await require("./db/pool").query("SELECT quantity FROM inventory WHERE id = $1", [req.path.split("/")[2]]);
+          if (rows[0] && Number(req.body.quantity) <= Number(rows[0].quantity)) return next();
+        } catch { /* fall through to the refusal */ }
+      }
+    }
+    return res.status(403).json({ error: "Sirf owner ya manager add / edit / delete kar sakta hai" });
   }
   next();
 });
@@ -180,6 +204,7 @@ const FEATURES = [
   ["/backup", "./routes/backup"],
   ["/summary", "./routes/summary"],
   ["/daily-reports", "./routes/dailyReports"],
+  ["/board", "./routes/board"],
   ["/wa-templates", "./routes/waTemplates"],
   ["/whatsapp", "./routes/whatsapp"],
   ["/supplier-returns", "./routes/supplierReturns"],
@@ -376,6 +401,8 @@ const PORT = process.env.PORT || 4000;
   });
 
   try { require("./services/dailySummary").startScheduler(); } catch (err) { console.error("summary scheduler not started:", err.message); }
+  try { require("./services/periodReport").startScheduler(); } catch (err) { console.error("report scheduler not started:", err.message); }
+  try { require("./services/customerNotify").startScheduler(); } catch (err) { console.error("customer notify scheduler not started:", err.message); }
   try { require("./services/backupMail").startScheduler(); } catch (err) { console.error("backup scheduler not started:", err.message); }
 
   // A request that hangs longer than this is never coming back; freeing

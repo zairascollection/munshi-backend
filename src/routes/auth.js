@@ -72,8 +72,8 @@ router.get("/me", requireAuth, (req, res) => {
 router.post("/users", requireAuth, requireResourceAccess("users"), async (req, res) => {
   const { name, email, password, role } = req.body || {};
   const sellerType = role === "biller" ? (req.body.sellerType === "Affiliate" ? "Affiliate" : "Staff") : null;
-  if (!name || !email || !password || !["owner", "staff", "manager", "biller"].includes(role)) {
-    return res.status(400).json({ error: "name, email, password, role(owner|manager|staff|biller) required" });
+  if (!name || !email || !password || !["owner", "staff", "manager", "biller", "worker"].includes(role)) {
+    return res.status(400).json({ error: "name, email, password, role(owner|manager|staff|biller|worker) required" });
   }
   const password_hash = await bcrypt.hash(password, 10);
   try {

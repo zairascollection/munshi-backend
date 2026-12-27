@@ -113,6 +113,8 @@ router.post("/", async (req, res) => {
     return handleDbError(err, res, "Bill save nahi hua");
   }
 
+  try { require("../services/customerNotify").onNewOrder(rows[0]); } catch (e) { console.error("notify:", e.message); }
+
   // Writing a bill is the most common action in the shop — it belongs in
   // the history as much as editing one does.
   await logCreate({

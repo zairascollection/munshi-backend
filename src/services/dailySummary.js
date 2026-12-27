@@ -36,7 +36,13 @@ async function buildSummary(day = karachiNow().day) {
             EXISTS (SELECT 1 FROM daily_reports d WHERE d.user_id = u.id AND d.day = $1) AS reported
        FROM users u WHERE u.role <> 'owner' ORDER BY u.name`, [day]).catch(() => ({ rows: [] }));
   const sales = n(o[0].sales), cost = n(o[0].cost);
+  let alertLines = [];
+  try {
+    const al = await require("./alertsCenter").buildAlerts();
+    alertLines = al.filter((x) => x.level !== "info").map((x) => `${x.title}: ${x.detail}`);
+  } catch (err) { console.error("[summary] alerts:", err.message); }
   return {
+    alertLines,
     day, orders: o[0].orders, sales, profit: sales - cost,
     returnsToday: ret[0].c, openOrders: open[0].c,
     udhaar: n(ud[0].due), udhaarBills: ud[0].bills,
@@ -60,6 +66,7 @@ function summaryText(s) {
   if (s.top.length) lines.push("", "Aaj sab se zyada bika:", ...s.top.map((t) => `- ${t.product} (${t.units})`));
   if (s.team.length) lines.push("", "Team aaj:", ...s.team.map((t) => `- ${t.name} (${t.role}): ${t.bills} bill, ${rs(t.sales)} · daily report ${t.reported ? "likhi" : "NAHI likhi"}`));
   if (s.lowStock.length) lines.push("", "Stock kam hai:", ...s.lowStock.map((i) => `- ${i.name}: ${i.quantity} bacha (reorder ${i.reorder})`));
+  if (s.alertLines && s.alertLines.length) lines.push("", "Dhyan talab:", ...s.alertLines.map((l) => `- ${l}`));
   return lines.join("\n");
 }
 

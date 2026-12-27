@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'manager', 'biller')),
+  role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'manager', 'biller', 'worker')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -152,7 +152,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS city TEXT;
 -- before this role existed. Constraint name matches Postgres's default
 -- auto-generated name for an inline CHECK on this column.
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner', 'staff', 'manager', 'biller'));
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner', 'staff', 'manager', 'biller', 'worker'));
 
 -- ---------- Audit log ----------
 -- Field-level change history, mainly so the owner can see who edited
@@ -525,3 +525,49 @@ CREATE TABLE IF NOT EXISTS daily_reports (
   UNIQUE (user_id, day)
 );
 CREATE INDEX IF NOT EXISTS idx_daily_reports_day ON daily_reports (day DESC);
+
+-- =====================================================================
+-- v8 — worker role, team board (meetings / tasks / news), auto reminders
+-- =====================================================================
+-- 'worker' = daily report + team board only. No billing, no stock.
+
+CREATE TABLE IF NOT EXISTS board_posts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind TEXT NOT NULL CHECK (kind IN ('meeting', 'task', 'news')),
+  title TEXT NOT NULL,
+  body TEXT,
+  important BOOLEAN NOT NULL DEFAULT false,
+  event_at TIMESTAMPTZ,            -- meetings
+  due_date DATE,                   -- tasks
+  audience TEXT NOT NULL DEFAULT 'all',   -- all | worker | staff | manager
+  assignee_id UUID,                -- tasks given to one person
+  assignee_name TEXT,
+  status TEXT NOT NULL DEFAULT 'open',    -- open | done
+  created_by_id UUID,
+  created_by_name TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_board_posts_created ON board_posts (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS board_acks (
+  post_id UUID NOT NULL REFERENCES board_posts(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL,
+  user_name TEXT,
+  acked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (post_id, user_id)
+);
+
+-- One row per automatic message sent to a customer (payment reminder or
+-- bill receipt), so nobody is messaged twice and failures stay visible.
+CREATE TABLE IF NOT EXISTS customer_messages (
+  id BIGSERIAL PRIMARY KEY,
+  order_id UUID,
+  order_no TEXT,
+  phone TEXT,
+  kind TEXT NOT NULL,              -- reminder | receipt
+  ok BOOLEAN NOT NULL,
+  detail TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_customer_messages_order ON customer_messages (order_id, kind, created_at DESC);

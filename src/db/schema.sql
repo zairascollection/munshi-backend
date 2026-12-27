@@ -571,3 +571,58 @@ CREATE TABLE IF NOT EXISTS customer_messages (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_customer_messages_order ON customer_messages (order_id, kind, created_at DESC);
+
+-- v9 — fingerprint attendance, meeting chat, stock counts
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+  id BIGSERIAL PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  credential_id TEXT UNIQUE NOT NULL,
+  public_key JSONB NOT NULL,
+  counter BIGINT NOT NULL DEFAULT 0,
+  label TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials (user_id);
+
+CREATE TABLE IF NOT EXISTS attendance_punches (
+  id BIGSERIAL PRIMARY KEY,
+  user_id UUID NOT NULL,
+  user_name TEXT NOT NULL,
+  role TEXT,
+  kind TEXT NOT NULL,                      -- in | out
+  at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  day DATE NOT NULL,
+  method TEXT NOT NULL                     -- fingerprint | manual
+);
+CREATE INDEX IF NOT EXISTS idx_punches_day ON attendance_punches (day, user_id, at);
+
+CREATE TABLE IF NOT EXISTS board_messages (
+  id BIGSERIAL PRIMARY KEY,
+  post_id UUID NOT NULL REFERENCES board_posts(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL,
+  user_name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_board_messages_post ON board_messages (post_id, id);
+
+CREATE TABLE IF NOT EXISTS stock_counts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  day DATE NOT NULL,
+  note TEXT,
+  status TEXT NOT NULL DEFAULT 'open',     -- open | done
+  applied BOOLEAN NOT NULL DEFAULT false,
+  created_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS stock_count_lines (
+  count_id UUID NOT NULL REFERENCES stock_counts(id) ON DELETE CASCADE,
+  inventory_id UUID NOT NULL,
+  name TEXT NOT NULL,
+  sku TEXT,
+  price NUMERIC NOT NULL DEFAULT 0,
+  expected NUMERIC NOT NULL DEFAULT 0,
+  counted NUMERIC,
+  PRIMARY KEY (count_id, inventory_id)
+);

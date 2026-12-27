@@ -178,4 +178,83 @@ router.post("/:id/done", async (req, res) => {
   }
 });
 
+// GET /board/notifications — what needs this person's attention right now.
+router.get("/notifications", async (req, res) => {
+  try {
+    const out = [];
+    const params = [req.user.id];
+    const where = visibleClause(req.user, params);
+    const { rows: unseen } = await pool.query(
+      `SELECT p.id, p.kind, p.title, p.important, p.event_at, p.due_date, p.created_by_name, p.created_at FROM board_posts p
+        WHERE ${where} AND p.status = 'open'
+          AND NOT EXISTS (SELECT 1 FROM board_acks a WHERE a.post_id = p.id AND a.user_id = $1)
+        ORDER BY p.important DESC, p.created_at DESC LIMIT 20`, params);
+    unseen.forEach((p) => out.push({
+      key: `post:${p.id}`, kind: p.kind, important: p.important, postId: p.id,
+      title: `${p.kind === "meeting" ? "Meeting" : p.kind === "task" ? "Task" : "News"}: ${p.title}`,
+      detail: `${p.created_by_name || ""}${p.event_at ? " · " + new Date(p.event_at).toLocaleString("en-GB", { timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "short" }) : ""}`,
+      at: p.created_at,
+    }));
+    const p2 = [req.user.id];
+    const w2 = visibleClause(req.user, p2);
+    const { rows: soon } = await pool.query(
+      `SELECT id, title, event_at FROM board_posts p
+        WHERE ${w2} AND p.kind = 'meeting' AND p.status = 'open'
+          AND p.event_at BETWEEN now() - interval '15 minutes' AND now() + interval '60 minutes'
+        ORDER BY p.event_at LIMIT 5`, p2);
+    soon.forEach((m) => out.unshift({
+      key: `soon:${m.id}`, kind: "meeting", important: true, postId: m.id,
+      title: `Meeting jaldi: ${m.title}`,
+      detail: new Date(m.event_at).toLocaleTimeString("en-GB", { timeZone: "Asia/Karachi", hour: "2-digit", minute: "2-digit" }), at: m.event_at,
+    }));
+    const p3 = [req.user.id];
+    const w3 = visibleClause(req.user, p3);
+    const { rows: due } = await pool.query(
+      `SELECT id, title, due_date FROM board_posts p
+        WHERE ${w3} AND p.kind = 'task' AND p.status = 'open' AND p.due_date IS NOT NULL
+          AND p.due_date <= (now() AT TIME ZONE 'Asia/Karachi')::date + 1
+          AND (p.assignee_id = $1 OR p.assignee_id IS NULL) LIMIT 5`, p3);
+    due.forEach((t) => out.push({ key: `due:${t.id}`, kind: "task", important: true, postId: t.id, title: `Task ka waqt qareeb: ${t.title}`, detail: `Aakhri tareekh ${String(t.due_date).slice(0, 10)}`, at: t.due_date }));
+
+    if (req.user.role !== "owner") {
+      const { day, hour } = require("../services/backupMail").karachiNow();
+      if (hour >= 18) {
+        const { rows: r } = await pool.query("SELECT 1 FROM daily_reports WHERE user_id = $1 AND day = $2", [req.user.id, day]).catch(() => ({ rows: [{}] }));
+        if (!r.length) out.push({ key: `report:${day}`, kind: "report", important: true, title: "Aaj ki daily report abhi nahi likhi", detail: "Kya kiya aur kal kya karna hai likh dein", at: new Date().toISOString() });
+      }
+    }
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Meeting chat: anyone who can see the post can read and write.
+async function canSee(req, id) {
+  const params = [id];
+  const where = visibleClause(req.user, params);
+  const { rows } = await pool.query(`SELECT id FROM board_posts WHERE id = $1 AND ${where}`, params);
+  return Boolean(rows[0]);
+}
+router.get("/:id/messages", async (req, res) => {
+  try {
+    if (!(await canSee(req, req.params.id))) return res.status(404).json({ error: "Post nahi mili" });
+    const after = Number(req.query.after) || 0;
+    const { rows } = await pool.query(
+      "SELECT id, user_id, user_name, body, created_at FROM board_messages WHERE post_id = $1 AND id > $2 ORDER BY id LIMIT 200", [req.params.id, after]);
+    res.json(rows);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+router.post("/:id/messages", async (req, res) => {
+  try {
+    if (!(await canSee(req, req.params.id))) return res.status(404).json({ error: "Post nahi mili" });
+    const body = clip(req.body && req.body.body, 1000);
+    if (!body) return res.status(400).json({ error: "Message likhein" });
+    const { rows } = await pool.query(
+      "INSERT INTO board_messages (post_id, user_id, user_name, body) VALUES ($1,$2,$3,$4) RETURNING id, user_id, user_name, body, created_at",
+      [req.params.id, req.user.id, req.user.name, body]);
+    res.status(201).json(rows[0]);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 module.exports = router;

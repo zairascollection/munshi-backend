@@ -144,14 +144,14 @@ app.use(async (req, res, next) => {
   try { payload = require("jsonwebtoken").verify(header.slice(7), process.env.JWT_SECRET); } catch { return next(); }
   const role = payload && payload.role;
 
-  if (role === "biller" && !pathIs(req, "/bill", "/errors", "/daily-reports", "/board")) {
+  if (role === "biller" && !pathIs(req, "/bill", "/errors", "/daily-reports", "/board", "/punch")) {
     return res.status(403).json({ error: "Is login se sirf bill ban sakta hai" });
   }
-  if (role === "worker" && !pathIs(req, "/errors", "/daily-reports", "/board")) {
+  if (role === "worker" && !pathIs(req, "/errors", "/daily-reports", "/board", "/punch")) {
     return res.status(403).json({ error: "Is login se sirf daily report aur team board khul sakta hai" });
   }
   if (role === "staff" && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
-    if (pathIs(req, "/bill", "/errors", "/daily-reports", "/board")) return next();
+    if (pathIs(req, "/bill", "/errors", "/daily-reports", "/board", "/punch")) return next();
     // A new bill from the POS, and the stock it takes off the shelf.
     if (req.method === "POST" && req.path === "/orders") return next();
     if (req.method === "PUT" && /^\/inventory\/[^/]+$/.test(req.path)) {
@@ -205,6 +205,8 @@ const FEATURES = [
   ["/summary", "./routes/summary"],
   ["/daily-reports", "./routes/dailyReports"],
   ["/board", "./routes/board"],
+  ["/punch", "./routes/punch"],
+  ["/stock-counts", "./routes/stockCounts"],
   ["/wa-templates", "./routes/waTemplates"],
   ["/whatsapp", "./routes/whatsapp"],
   ["/supplier-returns", "./routes/supplierReturns"],

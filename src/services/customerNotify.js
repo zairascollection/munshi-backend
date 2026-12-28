@@ -157,6 +157,77 @@ async function runWinback({ force = false } = {}) {
   return { sent, failed, total: list.length };
 }
 
+// ---- Everyone who still owes money (manual list + "send now") ----
+async function pendingList() {
+  const { rows } = await pool.query(
+    `SELECT o.phone, MAX(o.customer) AS customer, COUNT(*)::int AS bills,
+            SUM(o.sell - o.amount_paid) AS due, MIN(o.date) AS oldest,
+            (ARRAY_AGG(o.id ORDER BY o.date ASC))[1] AS first_id,
+            ARRAY_AGG(o.order_no ORDER BY o.date ASC) AS order_nos,
+            (SELECT MAX(m.created_at) FROM customer_messages m WHERE m.phone = o.phone AND m.kind = 'reminder' AND m.ok) AS last_reminder
+       FROM orders o
+      WHERE o.status = 'Delivered' AND o.sell > o.amount_paid AND o.phone IS NOT NULL AND o.phone <> ''
+      GROUP BY o.phone ORDER BY MIN(o.date) ASC LIMIT 200`);
+  const today = Date.parse(karachiNow().day);
+  const { billsFor, statementText } = require("./statement");
+  const bills = await billsFor(rows.map((r) => r.phone));
+  return rows.map((r) => ({
+    text: statementText(r.customer, bills[r.phone] || []),
+    phone: r.phone, customer: r.customer, bills: r.bills, due: Number(r.due), oldest: String(r.oldest).slice(0, 10),
+    days: Math.max(0, Math.round((today - Date.parse(String(r.oldest).slice(0, 10))) / 86400000)),
+    orderNos: r.order_nos, firstId: r.first_id, lastReminder: r.last_reminder,
+  }));
+}
+
+// One message per customer: every unpaid bill with its items, plus a PDF
+// statement attached. Template mode needs a template with a Document header
+// (WHATSAPP_REMINDER_TEMPLATE_DOC=1); text mode sends the details as text and
+// tries the PDF as a second message.
+async function remindCustomer(c) {
+  const { billsFor, statementText, statementPdfWithImages } = require("./statement");
+  const nos = c.orderNos.slice(0, 5).join(", ") + (c.orderNos.length > 5 ? " ..." : "");
+  const order = { id: c.firstId, order_no: c.orderNos[0], customer: c.customer, phone: c.phone };
+  try {
+    const bills = (await billsFor([c.phone]))[c.phone] || [];
+    if (!bills.length) throw new Error("Koi baqaya nahi mila");
+    const filename = `Baqaya-${String(c.customer || "customer").replace(/[^A-Za-z0-9]+/g, "-")}.pdf`;
+    const pdf = await statementPdfWithImages(c.customer, c.phone, bills);
+    const tpl = process.env.WHATSAPP_REMINDER_TEMPLATE;
+    let note;
+    if (tpl) {
+      const withDoc = process.env.WHATSAPP_REMINDER_TEMPLATE_DOC === "1";
+      const r = await wa.sendTemplate(c.phone, tpl, [c.customer, nos, rs(c.due), SHOP()], { orderId: c.firstId, document: withDoc ? { buffer: pdf, filename } : undefined });
+      if (r && r.skipped) { await record(order, c.phone, "reminder", false, r.reason); return { ok: false, reason: r.reason }; }
+      note = `template ${tpl}${withDoc ? " + PDF" : ""}`;
+    } else {
+      const r = await wa.sendText(c.phone, statementText(c.customer, bills), { orderId: c.firstId });
+      if (r && r.skipped) { await record(order, c.phone, "reminder", false, r.reason); return { ok: false, reason: r.reason }; }
+      note = "text";
+      try { await wa.sendDocument(c.phone, pdf, filename, `Baqaya ka hisaab: ${rs(c.due)}`); note += " + PDF"; }
+      catch (e) { note += ` (PDF nahi gayi: ${e.message})`; }
+    }
+    await record(order, c.phone, "reminder", true, note);
+    return { ok: true };
+  } catch (err) {
+    await record(order, c.phone, "reminder", false, err.message);
+    return { ok: false, reason: err.message };
+  }
+}
+
+// phones = list of phone numbers to remind (max 30 per click). Anyone reminded
+// in the last 2 days is skipped so nobody gets pestered.
+async function sendPending(phones) {
+  const list = (await pendingList()).filter((c) => phones.includes(c.phone)).slice(0, 30);
+  let sent = 0, failed = 0, skipped = 0, lastError = null;
+  for (const c of list) {
+    if (c.lastReminder && Date.now() - new Date(c.lastReminder).getTime() < 2 * 86400000) { skipped += 1; continue; }
+    const r = await remindCustomer(c);
+    if (r.ok) sent += 1; else { failed += 1; lastError = r.reason; }
+    await new Promise((res) => setTimeout(res, 1200));
+  }
+  return { sent, failed, skipped, lastError };
+}
+
 let timer = null;
 function startScheduler() {
   if (timer) return;
@@ -179,4 +250,4 @@ function startScheduler() {
   setTimeout(tick, 60 * 1000);
 }
 
-module.exports = { onNewOrder, runReminders, runWinback, deliver, startScheduler, receiptText, reminderText };
+module.exports = { onNewOrder, runReminders, runWinback, pendingList, sendPending, deliver, startScheduler, receiptText, reminderText };

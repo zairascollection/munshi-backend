@@ -75,7 +75,21 @@ async function sendText(rawPhone, body, { orderId } = {}) {
 // Sends an approved Meta message template. Business-initiated messages
 // (payment reminders, receipts) to customers who have not written in the
 // last 24 hours are only allowed this way. `params` fill {{1}}, {{2}}...
-async function sendTemplate(rawPhone, templateName, params, { lang, orderId } = {}) {
+async function uploadMedia(buffer, filename) {
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", "application/pdf");
+  form.append("file", new Blob([buffer], { type: "application/pdf" }), filename);
+  const up = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_ID}/media`, {
+    method: "POST", headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` }, body: form,
+  });
+  const d = await up.json().catch(() => ({}));
+  if (!up.ok || !d.id) throw new Error(d?.error?.message || `Upload failed (HTTP ${up.status})`);
+  return d.id;
+}
+
+// `document` ({ buffer, filename }) is for templates that have a Document header.
+async function sendTemplate(rawPhone, templateName, params, { lang, orderId, document } = {}) {
   if (!configured()) return { skipped: true, reason: "WhatsApp not configured" };
   const phone = normalizePhone(rawPhone);
   if (!phone) return { skipped: true, reason: "Invalid phone number" };
@@ -87,7 +101,7 @@ async function sendTemplate(rawPhone, templateName, params, { lang, orderId } = 
       template: {
         name: templateName,
         language: { code: lang || process.env.WHATSAPP_TEMPLATE_LANG || "en" },
-        components: [{ type: "body", parameters: (params || []).map((t) => ({ type: "text", text: String(t).replace(/[\n\t]+/g, " ").slice(0, 900) || "-" })) }],
+        components: [...(document ? [{ type: "header", parameters: [{ type: "document", document: { id: await uploadMedia(document.buffer, document.filename), filename: document.filename } }] }] : []), { type: "body", parameters: (params || []).map((t) => ({ type: "text", text: String(t).replace(/[\n\t]+/g, " ").slice(0, 900) || "-" })) }],
       },
     }),
   });
@@ -277,7 +291,7 @@ module.exports = {
   configured,
   normalizePhone,
   sendText,
-  sendDocument, sendTemplate,
+  sendDocument, sendTemplate, uploadMedia,
   sendOrderConfirmation,
   handleIncomingReply,
   sendDailyDigest,

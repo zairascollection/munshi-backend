@@ -27,7 +27,7 @@ const num = (v) => (Math.round(v * 100) / 100).toString();
 const col = (c) => c.map((x) => num(x)).join(" ");
 
 class Pdf {
-  constructor() { this.pages = []; this.cur = null; this.addPage(); }
+  constructor() { this.pages = []; this.cur = null; this.images = []; this.addPage(); }
   addPage() { this.cur = []; this.pages.push(this.cur); return this.pages.length; }
   // y is measured from the TOP of the page, like a screen.
   text(x, y, str, { size = 10, bold = false, color = [0.1, 0.1, 0.1], align = "left" } = {}) {
@@ -43,6 +43,12 @@ class Pdf {
     ops.push(`${num(x)} ${num(H - y - h)} ${num(w)} ${num(h)} re ${fill && stroke ? "B" : fill ? "f" : "S"}`);
     this.cur.push(ops.join(" "));
   }
+  // JPEG only (the app stores photos as JPEG). `jpeg` = { data: Buffer, width, height, comps }.
+  image(x, y, w, h, jpeg) {
+    let i = this.images.indexOf(jpeg);
+    if (i < 0) { this.images.push(jpeg); i = this.images.length - 1; }
+    this.cur.push(`q ${num(w)} 0 0 ${num(h)} ${num(x)} ${num(H - y - h)} cm /Im${i + 1} Do Q`);
+  }
   line(x1, y1, x2, y2, { color = [0.8, 0.8, 0.8], width = 0.5 } = {}) {
     this.cur.push(`${col(color)} RG ${num(width)} w ${num(x1)} ${num(H - y1)} m ${num(x2)} ${num(H - y2)} l S`);
   }
@@ -53,11 +59,14 @@ class Pdf {
     add("PAGES");                                        // 2 (filled below)
     add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");       // 3
     add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");  // 4
+    const imgNos = this.images.map((im) => add(
+      `<< /Type /XObject /Subtype /Image /Width ${im.width} /Height ${im.height} /ColorSpace /${im.comps === 1 ? "DeviceGray" : "DeviceRGB"} /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.data.length} >>\nstream\n${im.data.toString("latin1")}\nendstream`));
+    const xobj = imgNos.length ? ` /XObject << ${imgNos.map((n, i) => `/Im${i + 1} ${n} 0 R`).join(" ")} >>` : "";
     const kids = [];
     for (const ops of this.pages) {
       const stream = ops.join("\n");
       const contentNo = add(`<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream`);
-      const pageNo = add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNo} 0 R >>`);
+      const pageNo = add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xobj} >> /Contents ${contentNo} 0 R >>`);
       kids.push(`${pageNo} 0 R`);
     }
     objs[1] = `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length} >>`;
@@ -76,4 +85,23 @@ class Pdf {
   }
 }
 
-module.exports = { Pdf, textWidth, W, H, clean };
+// Reads size and colour channels from a JPEG; null if it is not a usable one.
+function readJpeg(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let o = 2;
+  while (o + 9 < buf.length) {
+    if (buf[o] !== 0xff) { o += 1; continue; }
+    const m = buf[o + 1];
+    if (m === 0xd8 || (m >= 0xd0 && m <= 0xd7) || m === 0x01) { o += 2; continue; }
+    const len = buf.readUInt16BE(o + 2);
+    if ([0xc0, 0xc1, 0xc2].includes(m)) {
+      const comps = buf[o + 9];
+      if (![1, 3].includes(comps) || buf[o + 4] !== 8) return null;     // CMYK / odd depth: skip
+      return { data: buf, height: buf.readUInt16BE(o + 5), width: buf.readUInt16BE(o + 7), comps };
+    }
+    o += 2 + len;
+  }
+  return null;
+}
+
+module.exports = { readJpeg, Pdf, textWidth, W, H, clean };

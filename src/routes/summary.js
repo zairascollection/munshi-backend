@@ -86,4 +86,34 @@ router.post("/winback/run", async (req, res) => {
   catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// GET /summary/pending-payments — everyone who still owes money (owner, manager).
+router.get("/pending-payments", async (req, res) => {
+  if (!isManagerOrAbove(req.user)) return res.status(403).json({ error: "Sirf manager ya owner" });
+  try { res.json(await require("../services/customerNotify").pendingList()); }
+  catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GET /summary/pending-payments/statement.pdf?phone= — the customer's statement as a PDF.
+router.get("/pending-payments/statement.pdf", async (req, res) => {
+  if (!isManagerOrAbove(req.user)) return res.status(403).json({ error: "Sirf manager ya owner" });
+  try {
+    const { billsFor, statementPdfWithImages } = require("../services/statement");
+    const phone = String(req.query.phone || "");
+    const bills = (await billsFor([phone]))[phone] || [];
+    if (!bills.length) return res.status(404).json({ error: "Is customer ka koi baqaya nahi" });
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", 'attachment; filename="baqaya-statement.pdf"');
+    res.send(await statementPdfWithImages(bills[0].customer, phone, bills));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /summary/pending-payments/send { phones: [...] } — WhatsApp reminder now (owner, manager).
+router.post("/pending-payments/send", async (req, res) => {
+  if (!isManagerOrAbove(req.user)) return res.status(403).json({ error: "Sirf manager ya owner" });
+  const phones = Array.isArray(req.body && req.body.phones) ? req.body.phones.map(String) : [];
+  if (!phones.length) return res.status(400).json({ error: "Kisi customer ko chunein" });
+  try { res.json(await require("../services/customerNotify").sendPending(phones)); }
+  catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 module.exports = router;

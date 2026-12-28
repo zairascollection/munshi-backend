@@ -3,6 +3,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const pool = require("../db/pool");
 const { requireAuth, requireResourceAccess } = require("../middleware/auth");
+const totp = require("../services/totp");
 
 const router = express.Router();
 
@@ -56,11 +57,80 @@ router.post("/login", async (req, res) => {
   }
   keys.forEach(clearFails);
 
-  const token = signToken(user);
+  // Two-step login for people who switched 2FA on. DISABLE_2FA_EMAILS in
+  // Railway is the emergency way back in if a phone is lost.
+  const bypass = (process.env.DISABLE_2FA_EMAILS || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
+  if (user.totp_enabled && !bypass.includes(user.email.toLowerCase())) {
+    const challenge = jwt.sign({ id: user.id, purpose: "2fa" }, process.env.JWT_SECRET, { expiresIn: "5m" });
+    return res.json({ need2fa: true, challenge });
+  }
+  sendLogin(res, user);
+});
+
+function sendLogin(res, user) {
   res.json({
-    token,
+    token: signToken(user),
     user: { id: user.id, name: user.name, email: user.email, role: user.role, sellerType: user.seller_type || null },
   });
+}
+
+// POST /auth/login-2fa  { challenge, code }  — code from the authenticator app, or a recovery code
+router.post("/login-2fa", async (req, res) => {
+  const { challenge, code } = req.body || {};
+  let payload;
+  try { payload = jwt.verify(String(challenge || ""), process.env.JWT_SECRET); } catch { return res.status(401).json({ error: "Login ka waqt khatam, dobara login karein" }); }
+  if (payload.purpose !== "2fa") return res.status(401).json({ error: "Galat request" });
+  const key = `2:${payload.id}`;
+  const st = lockState(key);
+  if (st.locked) return res.status(429).json({ error: `Bohat zyada ghalat code. ${st.minutes} minute baad dobara try karein` });
+  const { rows } = await pool.query("SELECT * FROM users WHERE id = $1", [payload.id]);
+  const user = rows[0];
+  if (!user || !user.totp_enabled) return res.status(401).json({ error: "Galat request" });
+  let ok = totp.verify(user.totp_secret, code);
+  if (!ok) {
+    const h = totp.hashCode(code);
+    const list = Array.isArray(user.totp_recovery) ? user.totp_recovery : [];
+    if (list.includes(h)) {
+      ok = true;
+      await pool.query("UPDATE users SET totp_recovery = $1 WHERE id = $2", [JSON.stringify(list.filter((x) => x !== h)), user.id]);
+    }
+  }
+  if (!ok) { recordFail(key); return res.status(401).json({ error: "Code galat hai" }); }
+  clearFails(key);
+  sendLogin(res, user);
+});
+
+// --- Turn 2FA on / off (the signed-in person, for their own login) ---
+router.get("/2fa", requireAuth, async (req, res) => {
+  const { rows } = await pool.query("SELECT totp_enabled, totp_recovery FROM users WHERE id = $1", [req.user.id]);
+  res.json({ enabled: Boolean(rows[0] && rows[0].totp_enabled), recoveryLeft: rows[0] && Array.isArray(rows[0].totp_recovery) ? rows[0].totp_recovery.length : 0 });
+});
+router.post("/2fa/setup", requireAuth, async (req, res) => {
+  const { rows } = await pool.query("SELECT email, totp_enabled FROM users WHERE id = $1", [req.user.id]);
+  if (!rows[0]) return res.status(404).json({ error: "User nahi mila" });
+  if (rows[0].totp_enabled) return res.status(400).json({ error: "2FA pehle se chalu hai" });
+  const secret = totp.newSecret();
+  await pool.query("UPDATE users SET totp_secret = $1 WHERE id = $2", [secret, req.user.id]);
+  res.json({ secret, uri: totp.otpauthUri(secret, rows[0].email) });
+});
+router.post("/2fa/enable", requireAuth, async (req, res) => {
+  const { rows } = await pool.query("SELECT totp_secret, totp_enabled FROM users WHERE id = $1", [req.user.id]);
+  const u = rows[0];
+  if (!u || !u.totp_secret) return res.status(400).json({ error: "Pehle setup karein" });
+  if (u.totp_enabled) return res.status(400).json({ error: "2FA pehle se chalu hai" });
+  if (!totp.verify(u.totp_secret, (req.body || {}).code)) return res.status(400).json({ error: "Code galat hai. Authenticator app ka naya code likhein" });
+  const rec = totp.newRecoveryCodes(8);
+  await pool.query("UPDATE users SET totp_enabled = true, totp_recovery = $1 WHERE id = $2", [JSON.stringify(rec.hashed), req.user.id]);
+  res.json({ ok: true, recoveryCodes: rec.plain });
+});
+router.post("/2fa/disable", requireAuth, async (req, res) => {
+  const { password, code } = req.body || {};
+  const { rows } = await pool.query("SELECT * FROM users WHERE id = $1", [req.user.id]);
+  const u = rows[0];
+  if (!u || !(await bcrypt.compare(String(password || ""), u.password_hash))) return res.status(400).json({ error: "Password galat hai" });
+  if (u.totp_enabled && !totp.verify(u.totp_secret, code)) return res.status(400).json({ error: "Code galat hai" });
+  await pool.query("UPDATE users SET totp_enabled = false, totp_secret = NULL, totp_recovery = NULL WHERE id = $1", [req.user.id]);
+  res.json({ ok: true });
 });
 
 // GET /auth/me

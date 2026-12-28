@@ -17,6 +17,7 @@ const NUMERIC_KEYS = [
   "reminder_after_days",
   "dead_stock_days",
   "late_payment_days",
+  "winback_days",
 ];
 
 // Everyone logged in can READ settings — POS/Orders need the default

@@ -111,6 +111,52 @@ async function runReminders({ force = false } = {}) {
   return { sent, failed, total: orders.length };
 }
 
+
+// ---- Win-back: a "naya collection" message to customers who have not bought for a while ----
+async function winbackCandidates(days, limit) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (o.phone) o.id, o.phone, o.customer, o.order_no, o.date
+       FROM orders o
+      WHERE o.status = 'Delivered' AND o.phone IS NOT NULL AND o.phone <> ''
+        AND o.phone NOT IN (SELECT phone FROM customers WHERE cod_blocked)
+        AND NOT EXISTS (SELECT 1 FROM orders n WHERE n.phone = o.phone AND n.status <> 'Returned'
+                         AND n.date > (now() AT TIME ZONE 'Asia/Karachi')::date - $1::int)
+        AND NOT EXISTS (SELECT 1 FROM customer_messages m WHERE m.phone = o.phone AND m.kind = 'winback'
+                         AND m.created_at > now() - interval '90 days')
+      ORDER BY o.phone, o.date DESC
+      LIMIT $2`, [days, limit]);
+  return rows;
+}
+
+async function winbackText(o) {
+  let tpl = "Assalam o Alaikum {naam}!\n{dukan} mein naya collection aa gaya hai. Dekhne ke liye reply karein. Shukriya!";
+  try {
+    const { rows } = await pool.query("SELECT value FROM settings WHERE key = 'wa_templates'");
+    const saved = rows[0] ? JSON.parse(rows[0].value) : {};
+    if (saved && typeof saved.newcollection === "string" && saved.newcollection.trim()) tpl = saved.newcollection;
+  } catch { /* defaults */ }
+  return tpl.replace(/\{naam\}/g, o.customer || "").replace(/\{dukan\}/g, SHOP());
+}
+
+async function runWinback({ force = false } = {}) {
+  if (!force && !(await flag("auto_winback"))) return { sent: 0, failed: 0, skipped: true };
+  const days = await num("winback_days", 60);
+  const list = await winbackCandidates(days, 15);          // at most 15 a day
+  let sent = 0, failed = 0;
+  for (const o of list) {
+    try {
+      const tpl = process.env.WHATSAPP_WINBACK_TEMPLATE;
+      const r = tpl
+        ? await wa.sendTemplate(o.phone, tpl, [o.customer || "", SHOP()], { orderId: o.id })
+        : await wa.sendText(o.phone, await winbackText(o), { orderId: o.id });
+      if (r && r.skipped) throw new Error(r.reason);
+      await record(o, o.phone, "winback", true, tpl ? `template ${tpl}` : "text"); sent += 1;
+    } catch (err) { await record(o, o.phone, "winback", false, err.message); failed += 1; }
+    await new Promise((res) => setTimeout(res, 1500));
+  }
+  return { sent, failed, total: list.length };
+}
+
 let timer = null;
 function startScheduler() {
   if (timer) return;
@@ -125,10 +171,12 @@ function startScheduler() {
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [day]);
       const r = await runReminders();
       if (r.sent || r.failed) console.log("[customerNotify] reminders:", r);
+      const w = await runWinback();
+      if (w.sent || w.failed) console.log("[customerNotify] winback:", w);
     } catch (err) { console.error("[customerNotify] scheduler:", err.message); }
   };
   timer = setInterval(tick, 10 * 60 * 1000);
   setTimeout(tick, 60 * 1000);
 }
 
-module.exports = { onNewOrder, runReminders, deliver, startScheduler, receiptText, reminderText };
+module.exports = { onNewOrder, runReminders, runWinback, deliver, startScheduler, receiptText, reminderText };

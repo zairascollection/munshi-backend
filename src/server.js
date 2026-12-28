@@ -144,14 +144,14 @@ app.use(async (req, res, next) => {
   try { payload = require("jsonwebtoken").verify(header.slice(7), process.env.JWT_SECRET); } catch { return next(); }
   const role = payload && payload.role;
 
-  if (role === "biller" && !pathIs(req, "/bill", "/errors", "/daily-reports", "/board", "/punch")) {
+  if (role === "biller" && !pathIs(req, "/bill", "/errors", "/daily-reports", "/board", "/punch", "/push", "/commissions")) {
     return res.status(403).json({ error: "Is login se sirf bill ban sakta hai" });
   }
-  if (role === "worker" && !pathIs(req, "/errors", "/daily-reports", "/board", "/punch")) {
+  if (role === "worker" && !pathIs(req, "/errors", "/daily-reports", "/board", "/punch", "/push", "/commissions")) {
     return res.status(403).json({ error: "Is login se sirf daily report aur team board khul sakta hai" });
   }
   if (role === "staff" && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
-    if (pathIs(req, "/bill", "/errors", "/daily-reports", "/board", "/punch")) return next();
+    if (pathIs(req, "/bill", "/errors", "/daily-reports", "/board", "/punch", "/push", "/commissions")) return next();
     // A new bill from the POS, and the stock it takes off the shelf.
     if (req.method === "POST" && req.path === "/orders") return next();
     if (req.method === "PUT" && /^\/inventory\/[^/]+$/.test(req.path)) {
@@ -165,6 +165,21 @@ app.use(async (req, res, next) => {
     }
     return res.status(403).json({ error: "Sirf owner ya manager add / edit / delete kar sakta hai" });
   }
+  next();
+});
+// Photos go to Cloudinary when it is set up (falls back to the database).
+app.use(["/inventory", "/employees"], async (req, res, next) => {
+  try {
+    const img = req.body && req.body.image;
+    if (!["POST", "PUT"].includes(req.method) || typeof img !== "string" || !img.startsWith("data:")) return next();
+    const cloud = require("./services/cloudinary");
+    if (!cloud.configured()) return next();
+    const header = req.headers.authorization || "";
+    if (!header.startsWith("Bearer ")) return next();
+    const user = require("jsonwebtoken").verify(header.slice(7), process.env.JWT_SECRET);
+    if (!user || ["biller", "worker"].includes(user.role)) return next();
+    req.body.image = await cloud.upload(img, `munshi${req.baseUrl}`);
+  } catch (err) { console.error("[cloudinary] kept photo in database:", err.message); }
   next();
 });
 app.use("/inventory", inventoryRouter);
@@ -206,6 +221,10 @@ const FEATURES = [
   ["/daily-reports", "./routes/dailyReports"],
   ["/board", "./routes/board"],
   ["/punch", "./routes/punch"],
+  ["/push", "./routes/push"],
+  ["/media", "./routes/media"],
+  ["/commissions", "./routes/commissions"],
+  ["/supplier-ledger", "./routes/supplierLedger"],
   ["/stock-counts", "./routes/stockCounts"],
   ["/wa-templates", "./routes/waTemplates"],
   ["/whatsapp", "./routes/whatsapp"],
@@ -403,6 +422,7 @@ const PORT = process.env.PORT || 4000;
   });
 
   try { require("./services/dailySummary").startScheduler(); } catch (err) { console.error("summary scheduler not started:", err.message); }
+  try { require("./services/push").startScheduler(); } catch (err) { console.error("push scheduler not started:", err.message); }
   try { require("./services/periodReport").startScheduler(); } catch (err) { console.error("report scheduler not started:", err.message); }
   try { require("./services/customerNotify").startScheduler(); } catch (err) { console.error("customer notify scheduler not started:", err.message); }
   try { require("./services/backupMail").startScheduler(); } catch (err) { console.error("backup scheduler not started:", err.message); }

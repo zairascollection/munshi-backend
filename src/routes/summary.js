@@ -79,4 +79,11 @@ router.post("/reminders/run", async (req, res) => {
   catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// POST /summary/winback/run — send "naya collection" to long-gone customers now (owner).
+router.post("/winback/run", async (req, res) => {
+  if (!isOwner(req.user)) return res.status(403).json({ error: "Sirf owner" });
+  try { res.json(await require("../services/customerNotify").runWinback({ force: true })); }
+  catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 module.exports = router;

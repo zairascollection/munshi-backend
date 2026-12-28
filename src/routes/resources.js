@@ -22,6 +22,8 @@ const inventoryRouter = buildCrudRouter({
   // instead. The row shrinks from ~150 KB to a few hundred bytes.
   transformRow: (row) => {
     if (!row.image) return { ...row, image_url: null };
+    // Already on Cloudinary: the stored value is the final https URL.
+    if (/^https?:\/\//.test(row.image)) return { ...row, image: null, image_url: row.image };
     const stamp = row.updated_at ? new Date(row.updated_at).getTime() : 0;
     return { ...row, image: null, image_url: `/inventory/${row.id}/image?v=${stamp}` };
   },
@@ -53,6 +55,7 @@ imageRouter.get("/:id/image", async (req, res) => {
     const { rows } = await pool.query("SELECT image FROM inventory WHERE id = $1", [req.params.id]);
     const raw = rows[0] && rows[0].image;
     if (!raw) return res.status(404).end();
+    if (/^https?:\/\//.test(raw)) return res.redirect(302, raw);
 
     const match = /^data:([^;]+);base64,(.*)$/s.exec(raw);
     if (!match) return res.status(404).end();

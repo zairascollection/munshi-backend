@@ -77,6 +77,16 @@ router.post("/woocommerce", async (req, res) => {
   const order = await upsertWooOrder(payload);
   await recordProcessed(payload.id, topic, deliveryId);
 
+  // Brand-new website order: ask the customer to confirm on WhatsApp (if switched on).
+  if (/created$/.test(String(topic)) && order && order.phone && (order.confirmation_status || "Not sent") === "Not sent") {
+    (async () => {
+      try {
+        const { rows } = await require("../db/pool").query("SELECT value FROM settings WHERE key = 'auto_woo_confirmation'");
+        if (rows[0] && String(rows[0].value) === "1") await require("../services/whatsapp").sendOrderConfirmation(order.id);
+      } catch (err) { console.error("[woo confirm]", err.message); }
+    })();
+  }
+
   res.status(200).json({ ok: true, order_id: order.id });
 });
 

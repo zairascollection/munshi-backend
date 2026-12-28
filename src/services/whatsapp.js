@@ -159,7 +159,11 @@ async function sendOrderConfirmation(orderId) {
   if (!order) throw new Error("Order not found");
   if (!order.phone) throw new Error("Is order par customer ka phone number nahi hai");
 
-  const result = await sendText(order.phone, confirmationText(order), { orderId });
+  const tpl = process.env.WHATSAPP_CONFIRM_TEMPLATE;
+  const amount = Math.round(Number(order.sell) || 0).toLocaleString("en-PK");
+  const result = tpl
+    ? await sendTemplate(order.phone, tpl, [order.customer || "", order.order_no, order.product || "order", `Rs ${amount} (${order.method || "COD"})`, "Zaira's Collection"], { orderId })
+    : await sendText(order.phone, confirmationText(order), { orderId });
   if (result.skipped) return result;
 
   await pool.query(

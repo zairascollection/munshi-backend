@@ -107,6 +107,7 @@ router.post("/", async (req, res) => {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
       [v.kind, v.title, v.body || null, v.important, v.event_at, v.due_date, v.audience, v.assignee_id, assigneeName, req.user.id, req.user.name]
     );
+    try { require("../services/push").notifyBoardPost(rows[0], req.user.id); } catch (e) { console.error("push:", e.message); }
     res.status(201).json(rows[0]);
   } catch (err) {
     console.error("Board post failed:", err);
